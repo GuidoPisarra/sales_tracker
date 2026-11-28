@@ -17,3 +17,6 @@ MAILTO=""
 
 # Tienda de ejemplo de "Probar sin registrarme": se deja como nueva todas las noches a las 4:30.
 30 4 * * * cd /ruta/a/sales_tracker && APP_ENV=prod php bin/console app:demo:reiniciar >> /var/log/kontia-cron.log 2>&1
+
+# Facturas electrónicas que quedaron pendientes porque ARCA no respondió: cada 10 minutos.
+*/10 * * * * cd /ruta/a/sales_tracker && APP_ENV=prod php bin/console app:facturas:reintentar >> /var/log/kontia-cron.log 2>&1
