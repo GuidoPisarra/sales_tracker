@@ -50,6 +50,16 @@ framework:
             policy: sliding_window
             limit: 120
             interval: '10 minutes'
+        # Ingresos a la tienda de ejemplo ("Probar sin registrarme"), por IP.
+        demo:
+            policy: sliding_window
+            limit: 20
+            interval: '10 minutes'
+        # Ingresos con Face ID / huella (llaves de acceso), por IP.
+        passkey:
+            policy: sliding_window
+            limit: 30
+            interval: '10 minutes'
 
 when@test:
     framework:
@@ -64,3 +74,5 @@ when@test:
             carrito_cliente: { policy: sliding_window, limit: 10000, interval: '10 minutes' }
             solicitud_publica: { policy: sliding_window, limit: 10000, interval: '1 hour' }
             fotos_subida: { policy: sliding_window, limit: 10000, interval: '10 minutes' }
+            demo: { policy: sliding_window, limit: 10000, interval: '10 minutes' }
+            passkey: { policy: sliding_window, limit: 10000, interval: '10 minutes' }
