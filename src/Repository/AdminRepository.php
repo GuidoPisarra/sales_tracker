@@ -22,7 +22,7 @@ class AdminRepository extends BaseRepository
         $where = [];
         $params = [];
         if ($buscar !== '') {
-            $where[] = '(n.nombre LIKE :q OR t.email LIKE :q OR n.id_negocio = :qid)';
+            $where[] = '(n.nombre LIKE :q OR t.email LIKE :q OR n.id_negocio = :qid OR n.id_negocio IN (SELECT id_negocio FROM negocio WHERE nombre LIKE :q))';
             $params[':q'] = '%' . $buscar . '%';
             $params[':qid'] = ctype_digit($buscar) ? (int) $buscar : -1;
         }
@@ -38,7 +38,9 @@ class AdminRepository extends BaseRepository
                        (SELECT MAX(ps.fecha) FROM pago_suscripcion ps WHERE ps.id_negocio = n.id_negocio AND ps.estado = 'approved') AS ultimo_pago,
                        (SELECT COUNT(*) FROM product pr WHERE pr.id_negocio = n.id_negocio AND pr.activo = 0) AS productos,
                        (SELECT COUNT(*) FROM user uu WHERE uu.id_negocio = n.id_negocio AND (uu.eliminado = 0 OR uu.eliminado IS NULL)) AS usuarios
-                FROM (SELECT id_negocio, MIN(nombre) AS nombre, COUNT(*) AS sucursales FROM negocio GROUP BY id_negocio) n
+                FROM (SELECT g.id_negocio, g.sucursales,
+                        (SELECT x.nombre FROM negocio x WHERE x.id_negocio = g.id_negocio ORDER BY x.sucursal LIMIT 1) AS nombre
+                      FROM (SELECT id_negocio, COUNT(*) AS sucursales FROM negocio GROUP BY id_negocio) g) n
                 LEFT JOIN suscripcion s ON s.id_negocio = n.id_negocio
                 LEFT JOIN plan_suscripcion p ON p.id = s.id_plan
                 LEFT JOIN (
@@ -110,14 +112,79 @@ class AdminRepository extends BaseRepository
         return $stmt->fetchAll(PDO::FETCH_ASSOC);
     }
 
+    /**
+     * Cómo usa Kontia un negocio: cuentas, sucursales, productos y fotos, ventas
+     * y qué funciones tiene activas. Cada bloque va por separado: si a una base le
+     * falta una tabla (migración sin correr), ese bloque sale vacío y el resto anda.
+     */
+    public function uso(int $idNegocio): array
+    {
+        $pdo = $this->get_bbdd();
+        $filas = function (string $sql) use ($pdo, $idNegocio): array {
+            try {
+                $stmt = $pdo->prepare($sql);
+                $stmt->execute([':n' => $idNegocio]);
+                return $stmt->fetchAll(PDO::FETCH_ASSOC);
+            } catch (\Throwable $th) {
+                return [];
+            }
+        };
+        $una = fn (string $sql): array => $filas($sql)[0] ?? [];
+
+        return [
+            'cuentas' => $filas("SELECT name AS nombre, email, role LIKE '%ROLE_TITULAR%' AS titular, sucursal, ultimo_ingreso,
+                    email_verificado, (eliminado = 1) AS eliminado
+                FROM user WHERE id_negocio = :n ORDER BY titular DESC, eliminado, ultimo_ingreso DESC"),
+            'sucursales' => $filas('SELECT sucursal, nombre FROM negocio WHERE id_negocio = :n ORDER BY sucursal'),
+            'productos' => $una('SELECT COUNT(*) AS total,
+                    SUM(quantity <= 0) AS sin_stock,
+                    SUM(barcode IS NOT NULL AND barcode <> \'\') AS con_codigo,
+                    MAX(fecha_actualizado) AS ultimo_cambio
+                FROM product WHERE id_negocio = :n AND activo = 0'),
+            'fotos' => $una('SELECT COUNT(*) AS fotos, COUNT(DISTINCT id_producto) AS productos_con_foto,
+                    ROUND(SUM(bytes) / 1048576, 1) AS mb, MAX(creada_en) AS ultima
+                FROM producto_foto WHERE id_negocio = :n'),
+            // Productos con fotos: cuántas tiene cada uno y cuándo se subió la última.
+            'fotos_por_producto' => $filas('SELECT p.id, p.description AS producto, p.size AS talle, COUNT(f.id) AS fotos,
+                    ROUND(SUM(f.bytes) / 1024) AS kb, MAX(f.creada_en) AS ultima
+                FROM producto_foto f JOIN product p ON p.id = f.id_producto
+                WHERE f.id_negocio = :n GROUP BY p.id, p.description, p.size ORDER BY ultima DESC LIMIT 200'),
+            'ventas' => $una('SELECT
+                    COUNT(DISTINCT CASE WHEN sale_product_date >= DATE_SUB(NOW(), INTERVAL 7 DAY) THEN id_sale END) AS ventas_7,
+                    COUNT(DISTINCT CASE WHEN sale_product_date >= DATE_SUB(NOW(), INTERVAL 30 DAY) THEN id_sale END) AS ventas_30,
+                    SUM(CASE WHEN sale_product_date >= DATE_SUB(NOW(), INTERVAL 30 DAY) THEN quantity * price ELSE 0 END) AS monto_30,
+                    COUNT(DISTINCT id_sale) AS ventas_total,
+                    MIN(sale_product_date) AS primera, MAX(sale_product_date) AS ultima
+                FROM sales_product WHERE id_negocio = :n AND active = 0'),
+            'funciones' => [
+                'catalogo' => $una('SELECT catalogo_activo AS activo, catalogo_slug AS link FROM negocio_config WHERE id_negocio = :n'),
+                'consulta_precio' => $una('SELECT precios_activo AS activo FROM negocio_config WHERE id_negocio = :n'),
+                'factura' => $una('SELECT activo, entorno, (SELECT COUNT(*) FROM factura f WHERE f.id_negocio = :n) AS emitidas
+                    FROM negocio_fiscal WHERE id_negocio = :n'),
+                'promos' => $una('SELECT COUNT(*) AS total, SUM(activo = 1) AS activas FROM promo WHERE id_negocio = :n'),
+                'clientes_cta_cte' => $una('SELECT COUNT(*) AS total FROM clientes WHERE id_negocio = :n'),
+                'proveedores' => $una('SELECT COUNT(*) AS total FROM proveedores WHERE id_negocio = :n'),
+                'conteos' => $una("SELECT COUNT(*) AS total, SUM(estado = 'pendiente') AS pendientes FROM conteo_stock WHERE id_negocio = :n"),
+                'cambios' => $una('SELECT COUNT(*) AS total FROM cambios WHERE id_negocio = :n'),
+                'egresos' => $una('SELECT COUNT(*) AS total FROM expense WHERE id_negocio = :n'),
+                'asistente_ia' => $una('SELECT COALESCE(SUM(mensajes), 0) AS mensajes FROM uso_ia WHERE id_negocio = :n'),
+            ],
+        ];
+    }
+
     /** @return array[] últimos eventos de auditoría del negocio */
     public function actividad(int $idNegocio, int $limite = 30): array
     {
-        $stmt = $this->get_bbdd()->prepare('SELECT accion, detalle, creado_en FROM auditoria WHERE id_negocio = :n ORDER BY id DESC LIMIT :l');
+        $stmt = $this->get_bbdd()->prepare('SELECT a.accion, a.detalle, a.creado_en, a.ip, u.email AS usuario
+            FROM auditoria a LEFT JOIN user u ON u.id = a.usuario_id
+            WHERE a.id_negocio = :n ORDER BY a.id DESC LIMIT :l');
         $stmt->bindValue(':n', $idNegocio, PDO::PARAM_INT);
         $stmt->bindValue(':l', $limite, PDO::PARAM_INT);
         $stmt->execute();
-        return $stmt->fetchAll(PDO::FETCH_ASSOC);
+        return array_map(function ($f) {
+            $f['detalle'] = $f['detalle'] ? json_decode($f['detalle'], true) : null;
+            return $f;
+        }, $stmt->fetchAll(PDO::FETCH_ASSOC));
     }
 
     /** @return array[] pedidos de arrepentimiento y de baja hechos desde la web pública */

@@ -104,7 +104,8 @@ class AdminController extends BaseController
         return $this->respuesta(200, [
             'negocio' => $fila,
             'pagos' => $repo->pagos($id),
-            'actividad' => $repo->actividad($id),
+            'actividad' => $repo->actividad($id, 100),
+            'uso' => $repo->uso($id),
         ], []);
     }
 
