@@ -54,7 +54,11 @@ class AuthenticationSuccessListener
         // Con PDO en modo excepción, un error en algo accesorio (último
         // ingreso, notificaciones, plan, conteo de precios) ya no puede dejar a
         // nadie sin poder entrar: se registra en el log y se sigue.
-        $this->intentar('actualizar último ingreso', fn () => $this->servicioUsuario->actualizarUltimoIngreso($user->get_email()));
+        // Soporte entrando como el cliente (AdminController::verComo): no cuenta como ingreso del cliente.
+        $esSoporte = $request && str_starts_with($request->getPathInfo(), '/api/admin/');
+        if (!$esSoporte) {
+            $this->intentar('actualizar último ingreso', fn () => $this->servicioUsuario->actualizarUltimoIngreso($user->get_email()));
+        }
 
         $notificaciones = $this->intentar('obtener notificaciones', fn () => $this->notificacionesService->obtenerPorUsuario(
             (int) $datos_usuario['id'],

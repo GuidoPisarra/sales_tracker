@@ -12,7 +12,7 @@ use Symfony\Component\HttpKernel\KernelEvents;
 /**
  * En el negocio de ejemplo se puede vender, cargar y contar, pero no tocar la
  * cuenta, el plan, los empleados, las sucursales ni usar la IA o subir fotos:
- * lo comparte todo el que prueba y se reinicia cada noche. Responde 403.
+ * es una tienda de ejemplo que se borra al salir. Responde 403.
  */
 class DemoListener implements EventSubscriberInterface
 {

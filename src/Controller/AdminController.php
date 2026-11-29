@@ -10,6 +10,10 @@ use App\Repository\SuscripcionRepository;
 use App\Service\AuditoriaService;
 use App\Service\CobrosService;
 use App\Service\Entorno;
+use App\Security\UserChecker;
+use App\Security\UsuariosProvider;
+use Lexik\Bundle\JWTAuthenticationBundle\Security\Http\Authentication\AuthenticationSuccessHandler;
+use Lexik\Bundle\JWTAuthenticationBundle\Services\JWTTokenManagerInterface;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\Routing\Annotation\Route;
@@ -206,5 +210,65 @@ class AdminController extends BaseController
             return $r;
         }
         return $this->respuesta(200, $repo->solicitudes(), []);
+    }
+
+    /** Cuántos negocios usan cada función. */
+    #[Route('/funciones', name: 'app_admin_funciones', methods: ['GET'])]
+    public function funciones(AdminRepository $repo): JsonResponse
+    {
+        if ($r = $this->soloAdmin()) {
+            return $r;
+        }
+        return $this->respuesta(200, $repo->funciones(), []);
+    }
+
+    /** Errores del servidor agrupados por negocio (?dias=14). */
+    #[Route('/errores', name: 'app_admin_errores', methods: ['GET'])]
+    public function errores(Request $request, AdminRepository $repo): JsonResponse
+    {
+        if ($r = $this->soloAdmin()) {
+            return $r;
+        }
+        return $this->respuesta(200, $repo->errores((int) $request->query->get('dias', 14)), []);
+    }
+
+    /**
+     * Soporte: entrar como el titular de un negocio, en solo lectura. Devuelve una
+     * sesión como la del login, con un token que dura una hora y lleva la marca
+     * "soporte" (SoporteListener rechaza todo lo que no sea consultar). Queda en la
+     * bitácora del negocio quién entró.
+     */
+    #[Route('/negocios/{id}/ver-como', name: 'app_admin_ver_como', requirements: ['id' => '\d+'], methods: ['POST'])]
+    public function verComo(
+        int $id,
+        AdminRepository $repo,
+        UsuariosProvider $provider,
+        UserChecker $checker,
+        JWTTokenManagerInterface $jwt,
+        AuthenticationSuccessHandler $exito,
+        AuditoriaService $auditoria
+    ): JsonResponse {
+        if ($r = $this->soloAdmin()) {
+            return $r;
+        }
+        $email = $repo->emailTitular($id);
+        if ($email === null) {
+            return $this->respuesta(404, [], ['Ese negocio no tiene un titular activo.'], 404);
+        }
+        $admin = $this->getUser();
+        $adminEmail = $admin instanceof Usuario ? $admin->get_email() : '';
+        try {
+            $usuario = $provider->loadUserByIdentifier($email);
+            $checker->checkPreAuth($usuario);
+        } catch (\Throwable $th) {
+            return $this->respuesta(409, [], ['No se puede entrar a esa cuenta: ' . $th->getMessage()], 409);
+        }
+        $token = $jwt->createFromPayload($usuario, ['soporte' => $adminEmail, 'exp' => time() + 3600]);
+        $auditoria->registrar('admin_ver_como', ['admin' => $adminEmail], $id);
+
+        $respuesta = $exito->handleAuthenticationSuccess($usuario, $token);
+        $datos = json_decode((string) $respuesta->getContent(), true) ?: [];
+        $datos['soporte'] = ['admin' => $adminEmail, 'solo_lectura' => true];
+        return new JsonResponse($datos);
     }
 }
