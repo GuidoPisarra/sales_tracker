@@ -112,7 +112,7 @@ class ReportController extends BaseController
     }
 
     /**
-     * Números del día para el Inicio. El monto vendido solo lo ve el administrador.
+     * Números del día para el Inicio (y lo vendido en la semana y el mes). El monto vendido solo lo ve el administrador.
      */
     #[Route('/resumen', name: 'app_report_resumen', methods: ['GET'])]
     public function resumen(ReportService $report_service, ProductsRepository $productos, PreciosService $precios): JsonResponse
@@ -129,7 +129,12 @@ class ReportController extends BaseController
                 'productos' => $productos->contarActivos($idNegocio),
             ];
             if ($this->esTitular()) {
-                $resumen['hoy'] = $report_service->resumenVentas($idNegocio, $hoy->format('Y-m-d 00:00:00'), $hoy->modify('+1 day')->format('Y-m-d 00:00:00'));
+                $manana = $hoy->modify('+1 day')->format('Y-m-d 00:00:00');
+                $resumen['hoy'] = $report_service->resumenVentas($idNegocio, $hoy->format('Y-m-d 00:00:00'), $manana);
+                // Para elegir en la tarjeta del Inicio: esta semana (desde el lunes) y este mes.
+                $lunes = $hoy->modify((int) $hoy->format('N') === 1 ? 'today' : 'last monday');
+                $resumen['semana'] = $report_service->resumenVentas($idNegocio, $lunes->format('Y-m-d 00:00:00'), $manana);
+                $resumen['mes'] = $report_service->resumenVentas($idNegocio, $hoy->format('Y-m-01 00:00:00'), $manana);
                 $resumen['preciosDesactualizados'] = $precios->contarPreciosDesactualizados($idNegocio);
             }
             return $this->respuesta(200, $resumen, []);

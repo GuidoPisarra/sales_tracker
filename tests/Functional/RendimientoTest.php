@@ -194,11 +194,15 @@ class RendimientoTest extends KontiaTestCase
         [$codigo, $r] = $this->pedir('GET', '/api/report/resumen', null, $this->token);
         $this->assertSame(200, $codigo);
         $this->assertEquals(['total' => 300, 'ventas' => 2, 'unidades' => 3], $r['datos']['hoy']);
+        // La semana y el mes incluyen lo de hoy, no la venta de 2020.
+        $this->assertEquals(['total' => 300, 'ventas' => 2, 'unidades' => 3], $r['datos']['semana']);
+        $this->assertEquals(['total' => 300, 'ventas' => 2, 'unidades' => 3], $r['datos']['mes']);
         $this->assertSame(1, $r['datos']['productos']);
 
         // El empleado no ve el monto vendido.
         [, $r] = $this->pedir('GET', '/api/report/resumen', null, $this->tokenEmpleado);
         $this->assertArrayNotHasKey('hoy', $r['datos']);
+        $this->assertArrayNotHasKey('mes', $r['datos']);
     }
 
     public function testVentaConClaveNoSeDuplicaAlReintentar(): void
