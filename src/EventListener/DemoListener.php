@@ -20,7 +20,7 @@ class DemoListener implements EventSubscriberInterface
     private const PERMITIDAS = [
         '/api/salesProduct', '/api/changes', '/api/conteo', '/api/caja/abrir', '/api/caja/cerrar',
         '/api/caja/movimiento', '/api/expenses', '/api/preferencias', '/api/cuenta_corriente', '/api/clientes',
-        '/api/proveedores', '/api/escaneo', '/api/notificaciones', '/api/publico',
+        '/api/proveedores', '/api/escaneo', '/api/notificaciones', '/api/publico', '/api/demo/',
         '/api/products/products', '/api/products/editOneProduct', '/api/products/rapido', '/api/products/por_ids',
     ];
 

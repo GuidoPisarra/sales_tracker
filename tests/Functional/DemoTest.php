@@ -5,7 +5,7 @@ namespace App\Tests\Functional;
 use App\Service\DemoService;
 use App\Tests\KontiaTestCase;
 
-/** "Probar sin registrarme": entra al negocio de ejemplo, que se puede usar pero no administrar. */
+/** "Probar sin registrarme": cada visitante entra a su tienda de ejemplo, que se puede usar pero no administrar. */
 class DemoTest extends KontiaTestCase
 {
     private function cuenta(string $tabla, int $negocio): int
@@ -31,9 +31,10 @@ class DemoTest extends KontiaTestCase
         $this->assertGreaterThan(100, $this->cuenta('sales_product', $negocio));
         $this->assertSame(3, $this->cuenta('proveedores', $negocio));
 
-        // Un segundo ingreso usa el mismo negocio (no crea otro).
+        // Otro visitante tiene su propia tienda: no ve lo que cargó el primero.
         [, $r2] = $this->pedir('POST', '/api/publico/demo');
-        $this->assertSame($negocio, (int) $r2['id_negocio']);
+        $this->assertTrue($r2['demo']);
+        $this->assertNotSame($negocio, (int) $r2['id_negocio']);
 
         // El login normal no viene marcado como demo.
         [, $login] = $this->pedir('POST', '/api/usuario/login', ['username' => 'titular@test.com', 'password' => 'Clave1234']);
@@ -67,24 +68,54 @@ class DemoTest extends KontiaTestCase
         }
     }
 
-    public function testReiniciarBorraLoCargado(): void
+    public function testSalirBorraLaTienda(): void
     {
-        [, $r] = $this->pedir('POST', '/api/publico/demo');
-        $negocio = (int) $r['id_negocio'];
-        $ventas = $this->cuenta('sales_product', $negocio);
-        $this->insertar('INSERT INTO product (description, quantity, id_negocio, sucursal) VALUES (?, 1, ?, 1)', ['Cargado por alguien', $negocio]);
-        $this->insertar('INSERT INTO negocio (id_negocio, sucursal, nombre) VALUES (?, 2, ?)', [$negocio, 'Sucursal nueva']);
-        $this->crearUsuario('empleado-demo@test.com', $negocio, false);
         $this->crearNegocio(9);
         $ajeno = $this->insertar('INSERT INTO product (description, quantity, id_negocio, sucursal) VALUES (?, 1, 9, 1)', ['De otro negocio']);
+        [, $r] = $this->pedir('POST', '/api/publico/demo');
+        $negocio = (int) $r['id_negocio'];
+        $this->insertar('INSERT INTO product (description, quantity, id_negocio, sucursal) VALUES (?, 1, ?, 1)', ['Cargado por alguien', $negocio]);
 
-        static::getContainer()->get(DemoService::class)->reiniciar();
-
-        $this->assertSame(36, $this->cuenta('product', $negocio));
-        $this->assertSame($ventas, $this->cuenta('sales_product', $negocio));
-        $this->assertSame(1, $this->cuenta('negocio', $negocio));
-        $this->assertSame(1, $this->cuenta('user', $negocio));
+        [$estado] = $this->pedir('POST', '/api/demo/salir', [], $r['token']);
+        $this->assertSame(200, $estado);
+        foreach (['product', 'sales_product', 'proveedores', 'user', 'negocio', 'suscripcion'] as $tabla) {
+            $this->assertSame(0, $this->cuenta($tabla, $negocio), $tabla);
+        }
         $this->assertSame(1, $this->cuenta('product', 9));
         $this->assertGreaterThan(0, $ajeno);
+    }
+
+    public function testSalirNoEsParaCuentasReales(): void
+    {
+        $this->crearNegocio(1);
+        $this->crearUsuario('titular@test.com', 1);
+        $this->insertar('INSERT INTO product (description, quantity, id_negocio, sucursal) VALUES (?, 1, 1, 1)', ['Mío']);
+        [, $login] = $this->pedir('POST', '/api/usuario/login', ['username' => 'titular@test.com', 'password' => 'Clave1234']);
+
+        [$estado] = $this->pedir('POST', '/api/demo/salir', [], $login['token']);
+        $this->assertSame(403, $estado);
+        $this->assertSame(1, $this->cuenta('product', 1));
+    }
+
+    public function testLimpiarBorraSoloLasViejas(): void
+    {
+        $demo = static::getContainer()->get(DemoService::class);
+        $vieja = $demo->crearParaVisitante(new \DateTimeImmutable('-4 hours'));
+        [, $r] = $this->pedir('POST', '/api/publico/demo');
+        $nueva = (int) $r['id_negocio'];
+        $stmt = $this->pdo()->prepare('SELECT id_negocio FROM user WHERE email = ?');
+        $stmt->execute([$vieja]);
+        $negocioViejo = (int) $stmt->fetchColumn();
+
+        // Un empleado con un email "de ejemplo" en un negocio real no hace que se borre ese negocio.
+        $this->crearNegocio(9);
+        $this->crearUsuario('titular9@test.com', 9);
+        $this->crearUsuario(DemoService::emailVisitante(new \DateTimeImmutable('-5 hours')), 9, false);
+
+        $this->assertSame(1, $demo->limpiar());
+        $this->assertSame(0, $this->cuenta('product', $negocioViejo));
+        $this->assertSame(0, $this->cuenta('user', $negocioViejo));
+        $this->assertSame(36, $this->cuenta('product', $nueva));
+        $this->assertSame(2, $this->cuenta('user', 9));
     }
 }

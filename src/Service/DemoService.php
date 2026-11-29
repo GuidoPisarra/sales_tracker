@@ -5,10 +5,11 @@ namespace App\Service;
 use App\Repository\DemoRepository;
 
 /**
- * "Probar sin registrarme": un negocio de ejemplo compartido (una tienda de
- * ropa con un mes de ventas) al que se entra sin cuenta. Todas las noches
- * app:demo:reiniciar lo deja como nuevo. DemoListener limita lo que se puede
- * cambiar (nada de cuenta, plan, empleados, IA ni fotos).
+ * "Probar sin registrarme": cada visitante entra a su propia tienda de ejemplo
+ * (una tienda de ropa con un mes de ventas), así nadie ve lo que cargó otro.
+ * Se borra al salir y, si cierra la pestaña sin salir, app:demo:limpiar la
+ * borra a las pocas horas. DemoListener limita lo que se puede cambiar (nada
+ * de cuenta, plan, empleados, IA ni fotos).
  */
 class DemoService
 {
@@ -79,31 +80,91 @@ class DemoService
         return strtolower(Entorno::get('DEMO_EMAIL', self::EMAIL_POR_DEFECTO));
     }
 
+    /** Horas que vive una tienda de ejemplo si el visitante no tocó "Salir". */
+    public const HORAS_VIDA = 3;
+
+    /**
+     * Cuenta de un visitante: demo+<creada (unix)>.<azar>@kontia.app (con el
+     * DEMO_EMAIL configurado). La fecha va en el email para saber cuándo borrarla
+     * sin agregar columnas.
+     */
+    public static function emailVisitante(\DateTimeImmutable $creada): string
+    {
+        [$local, $dominio] = explode('@', self::email(), 2) + [1 => 'kontia.app'];
+        return sprintf('%s+%d.%s@%s', $local, $creada->getTimestamp(), bin2hex(random_bytes(4)), $dominio);
+    }
+
+    /** Cuándo se creó la tienda de ejemplo de ese email, o null si no es de un visitante. */
+    public static function creadaEn(?string $email): ?int
+    {
+        [$local, $dominio] = explode('@', self::email(), 2) + [1 => 'kontia.app'];
+        $patron = '/^' . preg_quote($local, '/') . '\+(\d{9,11})\.[a-f0-9]{8}@' . preg_quote($dominio, '/') . '$/';
+        return preg_match($patron, strtolower((string) $email), $m) ? (int) $m[1] : null;
+    }
+
     public static function esDemo(?string $email): bool
     {
-        return $email !== null && strtolower($email) === self::email();
+        // La cuenta compartida de antes también cuenta como demo hasta que se limpie.
+        return $email !== null && (strtolower($email) === self::email() || self::creadaEn($email) !== null);
     }
 
-    /** Usuario de ejemplo; si todavía no existe, lo crea con sus datos. */
-    public function asegurar(): array
-    {
-        return $this->repo->usuario(self::email()) ?? $this->reiniciar();
-    }
-
-    /** Deja el negocio de ejemplo como nuevo (lo crea si no existe). Devuelve el usuario. */
-    public function reiniciar(?\DateTimeImmutable $ahora = null): array
+    /** Tienda nueva para un visitante, con los datos de ejemplo. Devuelve el email de su cuenta. */
+    public function crearParaVisitante(?\DateTimeImmutable $ahora = null): string
     {
         $ahora ??= new \DateTimeImmutable();
-        $usuario = $this->repo->usuario(self::email());
-        if ($usuario === null) {
-            [$idNegocio, $idUsuario] = $this->repo->crearCuenta(self::email(), 'Tienda de ejemplo');
-            $usuario = ['id' => $idUsuario, 'id_negocio' => $idNegocio];
+        $email = self::emailVisitante($ahora);
+        [$idNegocio, $idUsuario] = $this->repo->crearCuenta($email, 'Tienda de ejemplo');
+        try {
+            $this->repo->transaccion(fn () => $this->cargar($idNegocio, $idUsuario, $ahora));
+        } catch (\Throwable $th) {
+            $this->repo->borrarNegocio($idNegocio);
+            throw $th;
         }
-        $idNegocio = (int) $usuario['id_negocio'];
-        $idUsuario = (int) $usuario['id'];
-        $this->repo->vaciar($idNegocio, $idUsuario);
-        $this->repo->transaccion(fn () => $this->cargar($idNegocio, $idUsuario, $ahora));
-        return $usuario;
+        return $email;
+    }
+
+    /** "Salir" de la demo: se borra la tienda del visitante. */
+    public function borrar(string $email, int $idNegocio): void
+    {
+        if (self::creadaEn($email) !== null) {
+            $this->borrarSiEsDeEjemplo($idNegocio);
+        }
+    }
+
+    /**
+     * Por las dudas, un negocio se borra solo si todas sus cuentas son de ejemplo
+     * (si alguien diera de alta un empleado con un email así en su negocio real,
+     * no se toca).
+     */
+    private function borrarSiEsDeEjemplo(int $idNegocio): bool
+    {
+        $emails = $this->repo->emailsDelNegocio($idNegocio);
+        foreach ($emails as $email) {
+            if (!self::esDemo($email)) {
+                return false;
+            }
+        }
+        $this->repo->borrarNegocio($idNegocio);
+        return true;
+    }
+
+    /**
+     * Borra las tiendas de ejemplo con más de HORAS_VIDA (y la compartida de
+     * antes, que ya no se usa). Devuelve cuántas borró.
+     */
+    public function limpiar(?\DateTimeImmutable $ahora = null): int
+    {
+        $limite = ($ahora ?? new \DateTimeImmutable())->getTimestamp() - self::HORAS_VIDA * 3600;
+        [$local, $dominio] = explode('@', self::email(), 2) + [1 => 'kontia.app'];
+        $borradas = 0;
+        foreach ($this->repo->usuariosDemo($local . '%@' . $dominio) as $u) {
+            $creada = self::creadaEn($u['email']);
+            $esLaCompartida = strtolower($u['email']) === self::email();
+            if ((($creada !== null && $creada < $limite) || $esLaCompartida) && $this->borrarSiEsDeEjemplo((int) $u['id_negocio'])) {
+                $borradas++;
+            }
+        }
+        return $borradas;
     }
 
     private function cargar(int $n, int $usuario, \DateTimeImmutable $ahora): void

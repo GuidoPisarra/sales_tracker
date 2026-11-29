@@ -15,8 +15,9 @@ MAILTO=""
 # Fotos de productos que ya no existen: se borran todos los días a las 4.
 0 4 * * * cd /ruta/a/sales_tracker && APP_ENV=prod php bin/console app:fotos:limpiar >> /var/log/kontia-cron.log 2>&1
 
-# Tienda de ejemplo de "Probar sin registrarme": se deja como nueva todas las noches a las 4:30.
-30 4 * * * cd /ruta/a/sales_tracker && APP_ENV=prod php bin/console app:demo:reiniciar >> /var/log/kontia-cron.log 2>&1
+# Tiendas de ejemplo de "Probar sin registrarme": cada visitante tiene la suya; se borran
+# las de más de 3 horas (las de quienes cerraron sin tocar "Salir"). Cada hora.
+5 * * * * cd /ruta/a/sales_tracker && APP_ENV=prod php bin/console app:demo:limpiar >> /var/log/kontia-cron.log 2>&1
 
 # Facturas electrónicas que quedaron pendientes porque ARCA no respondió: cada 10 minutos.
 */10 * * * * cd /ruta/a/sales_tracker && APP_ENV=prod php bin/console app:facturas:reintentar >> /var/log/kontia-cron.log 2>&1

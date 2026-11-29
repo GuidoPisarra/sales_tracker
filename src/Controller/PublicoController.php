@@ -73,8 +73,8 @@ class PublicoController extends BaseController
     }
 
     /**
-     * "Probar sin registrarme": entra al negocio de ejemplo compartido con la
-     * misma respuesta que el login (token + datos), con demo = true.
+     * "Probar sin registrarme": crea una tienda de ejemplo nueva para este
+     * visitante y entra con la misma respuesta que el login (token + datos), con demo = true.
      */
     #[Route('/api/publico/demo', name: 'app_publico_demo', methods: ['POST'])]
     public function demo(Request $request, DemoService $demo, UsuariosProvider $provider, UserChecker $checker, AuthenticationSuccessHandler $exito, RateLimiterFactory $demoLimiter): Response
@@ -83,8 +83,8 @@ class PublicoController extends BaseController
             return $this->respuesta(429, [], ['Demasiados ingresos seguidos. Probá de nuevo en un rato.'], 429);
         }
         try {
-            $demo->asegurar();
-            $usuario = $provider->loadUserByIdentifier(DemoService::email());
+            $email = $demo->crearParaVisitante();
+            $usuario = $provider->loadUserByIdentifier($email);
             $checker->checkPreAuth($usuario);
         } catch (\Throwable $th) {
             error_log('Demo: ' . $th->getMessage());
